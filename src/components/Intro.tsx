@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { site } from "@/content/site";
 import { useIntro } from "@/lib/intro";
-import { PHASES, T } from "@/components/intro/timeline";
+import { DIAL_TO_GLYPH, PHASES, T } from "@/components/intro/timeline";
 import { BlueprintMark } from "@/components/intro/BlueprintMark";
 import type { IntroTarget } from "@/components/intro/FirstBuildScene";
 
@@ -24,7 +24,14 @@ const SCENE_TIMEOUT = 2500;
 const STILL_HOLD = 1.6;
 
 type Mode = "pending" | "cinema" | "fallback" | "reduced";
-type Layout = { w: number; h: number; split: boolean; target: NonNullable<IntroTarget> };
+type Layout = {
+  w: number;
+  h: number;
+  split: boolean;
+  target: NonNullable<IntroTarget>;
+  /** Stacked (phone) layout: where the name block starts and its type size, both in px. */
+  stack: { top: number; name: number } | null;
+};
 
 /**
  * Where the intro's mark comes to rest: exactly on the homepage hero's monogram
@@ -44,7 +51,20 @@ function measure(): Layout {
     if (clear && t.cy > 0 && t.cy < h) target = t;
   }
   target ??= split ? { cx: w * 0.75, cy: h / 2, h: Math.min(0.3 * h, 0.2 * w) } : { cx: w / 2, cy: h * 0.3, h: Math.min(0.2 * h, 0.4 * w) };
-  return { w, h, split, target };
+  return { w, h, split, target, stack: split ? null : stackUnder(target, w, h) };
+}
+
+/**
+ * On a phone the name sits right under the mark, as the hero's copy sits under
+ * its visual: just below the dial, sized so it never reaches the Skip button.
+ */
+function stackUnder(t: NonNullable<IntroTarget>, w: number, h: number) {
+  const name = Math.min(0.125 * w, 56);
+  const block = name * 0.86 * 2 + 88; // two name lines + rule, role and tagline
+  const floor = h - 76; // above the Skip button and the home indicator
+  const underDial = t.cy + t.h * DIAL_TO_GLYPH + 18;
+  const top = Math.max(Math.min(underDial, floor - block), t.cy + t.h * 0.62);
+  return { top, name };
 }
 
 /**
@@ -203,6 +223,7 @@ export function Intro() {
   const still = mode === "reduced";
   const play = go && !still;
   const split = layout?.split ?? false;
+  const stack = layout?.stack ?? null;
   const fromSweep = (extra: number) => T.sweep + extra;
 
   return (
@@ -273,15 +294,16 @@ export function Intro() {
             }}
             aria-hidden
           >
-            <div className={`absolute inset-0 flex flex-col ${split ? "justify-center" : "justify-end pb-[calc(max(1rem,env(safe-area-inset-bottom))+4rem)]"}`}>
+            <div className={`absolute inset-x-0 flex flex-col ${split ? "inset-y-0 justify-center" : ""}`} style={stack ? { top: stack.top } : undefined}>
               <div className="container-x grid grid-cols-12 gap-x-8">
                 <div className={split ? "col-span-6" : "col-span-12"}>
-                  <div className="mb-5 flex items-center gap-3 label-mono">
+                  <div className={`mb-5 items-center gap-3 label-mono ${stack ? "hidden" : "flex"}`}>
                     <span className="size-1.5 rounded-full bg-acid" />
                     <span>{site.initials} / Portfolio / 2026</span>
                   </div>
                   <motion.p
-                    className={`font-semibold leading-[0.86] tracking-[-0.045em] ${split ? "text-[clamp(3rem,min(8vw,15vh),8.5rem)]" : "text-[clamp(2.75rem,15vw,7rem)]"}`}
+                    className={`font-semibold leading-[0.86] tracking-[-0.045em] ${split ? "text-[clamp(3rem,min(8vw,15vh),8.5rem)]" : ""}`}
+                    style={stack ? { fontSize: stack.name } : undefined}
                     initial={{ color: still ? "#efece4" : "#d9f77a" }}
                     animate={go ? { color: "#efece4" } : undefined}
                     transition={still ? { duration: 0 } : { delay: fromSweep(0.18), duration: 0.7, ease: EXPO }}
@@ -293,12 +315,12 @@ export function Intro() {
                     ))}
                   </motion.p>
                   <motion.div
-                    className="mt-6 h-px w-full max-w-[36rem] origin-left bg-line-strong"
+                    className={`${stack ? "mt-4" : "mt-6"} h-px w-full max-w-[36rem] origin-left bg-line-strong`}
                     initial={{ scaleX: still ? 1 : 0 }}
                     animate={go ? { scaleX: 1 } : undefined}
                     transition={still ? { duration: 0 } : { delay: fromSweep(0.1), duration: 0.8, ease: EXPO }}
                   />
-                  <p className="mt-5 flex flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap font-mono text-[clamp(0.55rem,2.45vw,0.6875rem)] uppercase tracking-[0.04em] text-paper-dim sm:gap-x-2.5 sm:text-xs sm:tracking-[0.14em]">
+                  <p className={`${stack ? "mt-3" : "mt-5"} flex flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap font-mono text-[clamp(0.55rem,2.45vw,0.6875rem)] uppercase tracking-[0.04em] text-paper-dim sm:gap-x-2.5 sm:text-xs sm:tracking-[0.14em]`}>
                     {ROLE.map((r, i) => (
                       <span key={r} className="flex items-center gap-1.5 sm:gap-2.5">
                         {i > 0 && <span className="text-acid">|</span>}
@@ -306,7 +328,7 @@ export function Intro() {
                       </span>
                     ))}
                   </p>
-                  <p className="mt-4 flex flex-wrap items-baseline gap-x-2 overflow-hidden text-sm font-medium tracking-[0.08em] sm:text-base">
+                  <p className={`${stack ? "mt-3" : "mt-4"} flex flex-wrap items-baseline gap-x-2 overflow-hidden text-sm font-medium tracking-[0.08em] sm:text-base`}>
                     {site.tagline.map((word, i) => (
                       <motion.span
                         key={word}
