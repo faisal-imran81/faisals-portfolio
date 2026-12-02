@@ -1,70 +1,105 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { AnimatePresence, animate, motion, useMotionValue, useTransform } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { site } from "@/content/site";
 import { useIntro } from "@/lib/intro";
-import { FALLBACK_SHIFT, T } from "@/components/intro/timeline";
+import { PHASES, T } from "@/components/intro/timeline";
+import { BlueprintMark } from "@/components/intro/BlueprintMark";
+import type { IntroTarget } from "@/components/intro/FirstBuildScene";
 
-// three + r3f + the procedural samurai: its own chunk, client only, fetched only when the intro will play.
-const SamuraiScene = dynamic(() => import("@/components/intro/SamuraiScene"), { ssr: false });
+// three + r3f: its own chunk, client only, fetched only when the intro will play.
+const FirstBuildScene = dynamic(() => import("@/components/intro/FirstBuildScene"), { ssr: false });
 
 const KEY = "fi-intro-seen";
 const ROLE = ["Software Engineer", "CS Major @ FAST", "DevOps Enthusiast"];
 const NAME = site.name.toUpperCase().split(" ");
-const ease = [0.16, 1, 0.3, 1] as const;
-/** If the 3D chunk hasn't drawn a frame by now, play the CSS-only cut instead of making people wait. */
-const SCENE_TIMEOUT = 4000;
+const EXPO = [0.16, 1, 0.3, 1] as const;
+const CUBIC = [0.65, 0, 0.35, 1] as const;
+const QUART = [0.76, 0, 0.24, 1] as const;
+/** If the 3D chunk hasn't drawn a frame by now, the SVG build plays instead. */
+const SCENE_TIMEOUT = 2500;
+/** Reduced motion: the finished drawing, held just long enough to read. */
+const STILL_HOLD = 1.6;
 
 type Mode = "pending" | "cinema" | "fallback" | "reduced";
+type Layout = { w: number; h: number; split: boolean; target: NonNullable<IntroTarget> };
 
 /**
- * Cinematic opener: a procedural ronin walks out of the dark, draws, and cuts the
- * screen open along the slash to reveal the name, then lifts into the homepage.
- * Once per session · skippable · reduced-motion and no-WebGL get a fast reveal.
+ * Where the intro's mark comes to rest: exactly on the homepage hero's monogram
+ * when it is on screen and clear of the name, otherwise a sensible spot.
+ */
+function measure(): Layout {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const split = w >= 1024 || (w > h && h < 600);
+  const el = document.querySelector<HTMLElement>("[data-intro-anchor]");
+  let target: IntroTarget = null;
+  if (el && el.offsetWidth > 0) {
+    const r = el.getBoundingClientRect();
+    // the flat mark is drawn at 78% of the anchor; its glyph spans 34 of 120 units
+    const t = { cx: r.left + r.width / 2, cy: r.top + r.height / 2, h: (el.offsetWidth * 0.78 * 34) / 120 };
+    const clear = split ? t.cx > w * 0.55 : t.cy + t.h * 1.1 < h * 0.58;
+    if (clear && t.cy > 0 && t.cy < h) target = t;
+  }
+  target ??= split ? { cx: w * 0.75, cy: h / 2, h: Math.min(0.3 * h, 0.2 * w) } : { cx: w / 2, cy: h * 0.3, h: Math.min(0.2 * h, 0.4 * w) };
+  return { w, h, split, target };
+}
+
+/**
+ * THE FIRST BUILD: a plotter pen drafts the FI mark on a blueprint, it is built
+ * into graphite, broken into an exploded assembly, rebuilt by a pulse, and a light
+ * sweep reveals the name as the mark settles into its place on the homepage.
+ * Once per session · skippable · reduced motion gets the finished drawing ·
+ * no WebGL (or a slow 3D chunk) gets the same build in SVG.
  */
 export function Intro() {
   const { finish } = useIntro();
   const [mode, setMode] = useState<Mode>("pending");
   const [open, setOpen] = useState(true);
   const [go, setGo] = useState(false);
-  const [fast, setFast] = useState(false);
-  const [scene, setScene] = useState(false);
-  const [view, setView] = useState({ lite: false, portrait: false, freezeAt: undefined as number | undefined });
+  const [quick, setQuick] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [phase, setPhase] = useState(-1);
+  const [lite, setLite] = useState(false);
+  const [freezeAt, setFreezeAt] = useState<number>();
+  const [layout, setLayout] = useState<Layout | null>(null);
+  const targetRef = useRef<IntroTarget>(null);
+  const penRef = useRef<HTMLDivElement>(null);
   const timers = useRef<number[]>([]);
   const ready = useRef(false);
   const seenRef = useRef<boolean | null>(null);
-  const split = useMotionValue(0);
-  const clip = useTransform(split, (d) => {
-    // two triangles separating along the top-left → bottom-right cut
-    const a = `${d}% ${-d}%`, b = `${100 + d}% ${-d}%`, c = `${100 + d}% ${100 - d}%`;
-    const e = `${-d}% ${d}%`, f = `${-d}% ${100 + d}%`, g = `${100 - d}% ${100 + d}%`;
-    return `polygon(${a}, ${b}, ${c}, ${a}, ${e}, ${f}, ${g}, ${e})`;
-  });
+  const finished = useRef(false);
 
   const later = (fn: () => void, s: number) => timers.current.push(window.setTimeout(fn, Math.max(0, s * 1000)));
+
+  /** Hand over to the homepage (idempotent). */
+  const handOff = useCallback(() => {
+    if (finished.current) return;
+    finished.current = true;
+    finish();
+  }, [finish]);
 
   const close = useCallback(() => {
     timers.current.forEach(clearTimeout);
     timers.current = [];
-    setFast(true);
+    setQuick(true);
     setOpen(false);
-    setScene(false);
-    window.setTimeout(finish, 120);
-  }, [finish]);
+    handOff();
+  }, [handOff]);
 
-  // Runs the shared timeline. `shift` pulls the cut forward when there's no 3D scene.
   const run = useCallback(
-    (shift: number, hold: boolean) => {
+    (hold: boolean) => {
       setGo(true);
-      animate(split, 72, { delay: T.split - shift, duration: T.splitEnd - T.split, ease: [0.7, 0, 0.2, 1] });
-      later(() => setScene(false), T.splitEnd + 0.1 - shift); // free the GPU as soon as the cut has opened
+      PHASES.forEach((p, i) => later(() => setPhase(i), p.at));
       if (hold) return;
-      later(() => setOpen(false), T.exit - shift);
-      later(finish, T.exit + 0.1 - shift);
+      later(() => setLeaving(true), T.exit - 0.45);
+      // the hero starts fading in under the overlay, so the dissolve lands on a live page
+      later(handOff, T.exit - 0.4);
+      later(() => setOpen(false), T.exit);
     },
-    [finish, split],
+    [handOff],
   );
 
   useEffect(() => {
@@ -97,45 +132,59 @@ export function Intro() {
     /* eslint-disable react-hooks/set-state-in-effect -- one-time client capability probe */
     if (seen) {
       setOpen(false);
-      finish();
+      handOff();
       return;
     }
+    // the page always opens at the hero; the mark is aimed at it
+    if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+    window.scrollTo({ top: 0, behavior: "instant" });
+    const l = measure();
+    targetRef.current = l.target;
+    setLayout(l);
+
     if (reduce) {
       setMode("reduced");
       setGo(true);
-      setFast(true);
-      later(() => setOpen(false), 1.2);
-      later(finish, 1.25);
+      later(() => {
+        setQuick(true);
+        setOpen(false);
+        handOff();
+      }, STILL_HOLD);
     } else if (webgl && !params.has("noWebGL")) {
       setMode("cinema");
-      setView({
-        lite: window.matchMedia("(max-width: 767px), (pointer: coarse)").matches,
-        portrait: window.innerWidth / window.innerHeight < 0.85,
-        freezeAt: freeze,
-      });
-      setScene(true);
+      setLite(window.matchMedia("(max-width: 767px), (pointer: coarse)").matches);
+      setFreezeAt(freeze);
       later(() => {
         if (ready.current) return;
-        setScene(false);
+        ready.current = true;
         setMode("fallback");
-        run(FALLBACK_SHIFT, false);
+        run(false);
       }, SCENE_TIMEOUT / 1000);
     } else {
       setMode("fallback");
-      run(FALLBACK_SHIFT, false);
+      run(false);
     }
     /* eslint-enable react-hooks/set-state-in-effect */
 
+    const onResize = () => {
+      const next = measure();
+      targetRef.current = next.target;
+      setLayout(next);
+    };
+    window.addEventListener("resize", onResize);
     const t = timers.current;
-    return () => t.forEach(clearTimeout);
+    return () => {
+      t.forEach(clearTimeout);
+      window.removeEventListener("resize", onResize);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const onSceneReady = useCallback(() => {
     if (ready.current) return;
     ready.current = true;
-    run(0, view.freezeAt !== undefined);
-  }, [run, view.freezeAt]);
+    run(freezeAt !== undefined);
+  }, [run, freezeAt]);
 
   // Lock scroll + allow Escape to skip while the intro is on screen.
   useEffect(() => {
@@ -151,129 +200,178 @@ export function Intro() {
     };
   }, [open, mode, close]);
 
-  const reduced = mode === "reduced";
-  const shift = mode === "fallback" ? FALLBACK_SHIFT : 0;
-  const at = (s: number) => (reduced ? 0.05 : Math.max(0, s - shift));
-  const rise = (delay: number, y: string | number = "110%") => ({
-    initial: { opacity: reduced ? 0 : 1, y: reduced ? 0 : y },
-    animate: go ? { opacity: 1, y: 0 } : undefined,
-    transition: { duration: reduced ? 0.35 : 0.9, delay, ease },
-  });
+  const still = mode === "reduced";
+  const play = go && !still;
+  const split = layout?.split ?? false;
+  const fromSweep = (extra: number) => T.sweep + extra;
 
   return (
-    <AnimatePresence custom={fast}>
+    <AnimatePresence custom={quick}>
       {open && (
         <motion.div
           key="intro"
           className={`intro-overlay fixed inset-0 z-[80] overflow-hidden bg-ink ${mode === "pending" ? "intro-failsafe" : ""}`}
-          custom={fast}
+          custom={quick}
           variants={{
-            // skip / reduced motion: a quick fade; full run: the overlay lifts like a curtain
-            exit: (quick: boolean) =>
-              quick
-                ? { opacity: 0, transition: { duration: 0.22 } }
-                : { clipPath: "inset(0 0 100% 0)", transition: { duration: T.exitDur, ease: [0.76, 0, 0.24, 1] } },
+            exit: (q: boolean) => ({ opacity: 0, transition: q ? { duration: 0.25 } : { duration: T.exitDur, ease: [0.4, 0, 0.2, 1] } }),
           }}
-          initial={{ clipPath: "inset(0 0 0% 0)", opacity: 1 }}
+          initial={{ opacity: 1 }}
           exit="exit"
         >
-          {/* ── Layer 1: the name, waiting beneath the dark ── */}
-          <div className="absolute inset-0 flex flex-col justify-between p-[var(--gutter)]" aria-hidden>
-            <div className="pointer-events-none absolute inset-0 blueprint-grid [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_75%)]" />
-            <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70vmax] w-[70vmax] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgb(200_241_53/0.08),transparent_60%)]" />
-            <div className="relative flex justify-between label-mono">
-              <span>{site.initials} / 2026</span>
-              <span className="hidden sm:inline">{site.location}</span>
-            </div>
+          {/* ── the drawing board ── */}
+          <motion.div
+            className="intro-fade-in pointer-events-none absolute inset-0 blueprint-grid [mask-image:radial-gradient(ellipse_at_center,black_15%,transparent_72%)]"
+            initial={false}
+            animate={play ? { opacity: 0 } : undefined}
+            transition={{ delay: T.travel, duration: T.travelEnd - T.travel, ease: QUART }}
+            aria-hidden
+          />
+          {/* the hero's own backdrop fades in under the mark, so the dissolve has nothing to change */}
+          <motion.div
+            className="pointer-events-none absolute inset-0"
+            initial={{ opacity: still ? 1 : 0 }}
+            animate={play ? { opacity: 1 } : undefined}
+            transition={{ delay: T.travel, duration: T.travelEnd - T.travel, ease: QUART }}
+            aria-hidden
+          >
+            <div className="absolute inset-0 blueprint-grid [mask-image:linear-gradient(to_bottom,black,transparent_92%)]" />
+            <div className="absolute right-[-10%] top-[10%] h-[60vmax] w-[60vmax] rounded-full bg-[radial-gradient(circle,rgb(200_241_53/0.07),transparent_60%)]" />
+          </motion.div>
 
-            <div className="relative mx-auto flex w-full max-w-[1200px] flex-col items-start">
-              <motion.div {...rise(at(T.name), 12)} className="mb-5 flex items-center gap-3 label-mono">
-                <span className="size-1.5 rounded-full bg-acid" />
-                <span>Portfolio</span>
-              </motion.div>
-              <div className="flex flex-wrap gap-x-[0.22em] text-[clamp(3rem,12.5vw,11rem)] font-semibold leading-[0.88] tracking-[-0.04em] text-paper">
-                {NAME.map((word, w) => (
-                  <span key={word} className="flex overflow-hidden pb-[0.06em]">
-                    {word.split("").map((ch, i) => (
-                      <motion.span key={i} className="block" {...rise(at(T.name + w * 0.12 + i * 0.03))}>
-                        {ch}
+          {/* the origin point the pen starts from, held while the 3D chunk loads */}
+          {!go && mode !== "reduced" && (
+            <div className="intro-fade-in pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" aria-hidden>
+              <span className="intro-origin block size-1.5 rounded-full bg-[#f6ffd9] shadow-[0_0_14px_3px_rgb(200_241_53/0.7)]" />
+            </div>
+          )}
+
+          {/* ── the mark ── */}
+          {mode === "cinema" && (
+            <div className="absolute inset-0" aria-hidden>
+              <FirstBuildScene lite={lite} targetRef={targetRef} penRef={penRef} freezeAt={freezeAt} onReady={onSceneReady} />
+            </div>
+          )}
+          {(mode === "fallback" || mode === "reduced") && layout && (
+            <BlueprintMark go={go} still={still} target={layout.target} viewport={{ w: layout.w, h: layout.h }} />
+          )}
+
+          {/* ── the name, revealed by the light sweep ── */}
+          <motion.div
+            className="pointer-events-none absolute inset-0"
+            initial={{ clipPath: "inset(0 100% 0 0)" }}
+            animate={
+              still
+                ? { clipPath: "inset(0 0% 0 0)", opacity: [0, 1] } // reduced motion: no wipe, a plain fade
+                : go
+                  ? { clipPath: "inset(0 0% 0 0)", opacity: leaving ? 0 : 1, y: leaving ? -14 : 0 }
+                  : undefined
+            }
+            transition={{
+              clipPath: still ? { duration: 0 } : { delay: T.sweep, duration: T.sweepEnd - T.sweep, ease: CUBIC },
+              opacity: leaving ? { duration: 0.4, ease: EXPO } : { duration: 0.35 },
+              y: { duration: 0.5, ease: EXPO },
+            }}
+            aria-hidden
+          >
+            <div className={`absolute inset-0 flex flex-col ${split ? "justify-center" : "justify-end pb-[calc(max(1rem,env(safe-area-inset-bottom))+4rem)]"}`}>
+              <div className="container-x grid grid-cols-12 gap-x-8">
+                <div className={split ? "col-span-6" : "col-span-12"}>
+                  <div className="mb-5 flex items-center gap-3 label-mono">
+                    <span className="size-1.5 rounded-full bg-acid" />
+                    <span>{site.initials} / Portfolio / 2026</span>
+                  </div>
+                  <motion.p
+                    className={`font-semibold leading-[0.86] tracking-[-0.045em] ${split ? "text-[clamp(3rem,min(8vw,15vh),8.5rem)]" : "text-[clamp(2.75rem,15vw,7rem)]"}`}
+                    initial={{ color: still ? "#efece4" : "#d9f77a" }}
+                    animate={go ? { color: "#efece4" } : undefined}
+                    transition={still ? { duration: 0 } : { delay: fromSweep(0.18), duration: 0.7, ease: EXPO }}
+                  >
+                    {NAME.map((word) => (
+                      <span key={word} className="block">
+                        {word}
+                      </span>
+                    ))}
+                  </motion.p>
+                  <motion.div
+                    className="mt-6 h-px w-full max-w-[36rem] origin-left bg-line-strong"
+                    initial={{ scaleX: still ? 1 : 0 }}
+                    animate={go ? { scaleX: 1 } : undefined}
+                    transition={still ? { duration: 0 } : { delay: fromSweep(0.1), duration: 0.8, ease: EXPO }}
+                  />
+                  <p className="mt-5 flex flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap font-mono text-[clamp(0.55rem,2.45vw,0.6875rem)] uppercase tracking-[0.04em] text-paper-dim sm:gap-x-2.5 sm:text-xs sm:tracking-[0.14em]">
+                    {ROLE.map((r, i) => (
+                      <span key={r} className="flex items-center gap-1.5 sm:gap-2.5">
+                        {i > 0 && <span className="text-acid">|</span>}
+                        {r}
+                      </span>
+                    ))}
+                  </p>
+                  <p className="mt-4 flex flex-wrap items-baseline gap-x-2 overflow-hidden text-sm font-medium tracking-[0.08em] sm:text-base">
+                    {site.tagline.map((word, i) => (
+                      <motion.span
+                        key={word}
+                        className="flex items-baseline gap-2"
+                        initial={{ y: still ? 0 : "110%" }}
+                        animate={go ? { y: 0 } : undefined}
+                        transition={still ? { duration: 0 } : { delay: fromSweep(0.22 + i * 0.09), duration: 0.6, ease: EXPO }}
+                      >
+                        {i > 0 && <span className="text-mute-2">→</span>}
+                        <span className={i === site.tagline.length - 1 ? "text-acid" : "text-paper"}>
+                          {word.toUpperCase()}
+                          {i === site.tagline.length - 1 && "."}
+                        </span>
                       </motion.span>
                     ))}
-                  </span>
-                ))}
-              </div>
-              <motion.div
-                className="mt-5 h-px w-full origin-left bg-line-strong"
-                initial={{ scaleX: reduced ? 1 : 0 }}
-                animate={go ? { scaleX: 1 } : undefined}
-                transition={{ duration: 1.1, delay: at(T.role - 0.1), ease }}
-              />
-              <div className="mt-5 flex w-full flex-col gap-4 sm:flex-row sm:items-baseline sm:justify-between">
-                <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 overflow-hidden font-mono text-[0.7rem] uppercase tracking-[0.14em] text-paper-dim sm:text-xs">
-                  {ROLE.map((r, i) => (
-                    <motion.span key={r} className="flex items-center gap-2.5" {...rise(at(T.role + i * 0.08))}>
-                      {i > 0 && <span className="text-acid">|</span>}
-                      {r}
-                    </motion.span>
-                  ))}
-                </p>
-                <p className="flex flex-wrap items-baseline gap-x-2 overflow-hidden text-sm font-medium tracking-[0.06em] sm:text-base">
-                  {site.tagline.map((word, i) => (
-                    <motion.span key={word} className="flex items-baseline gap-2" {...rise(at(T.tagline + i * 0.11))}>
-                      {i > 0 && <span className="text-mute-2">→</span>}
-                      <span className={i === site.tagline.length - 1 ? "text-acid" : "text-paper"}>
-                        {word.toUpperCase()}
-                        {i === site.tagline.length - 1 && "."}
-                      </span>
-                    </motion.span>
-                  ))}
-                </p>
+                  </p>
+                </div>
               </div>
             </div>
-            <div className="relative h-4" />
-          </div>
+          </motion.div>
 
-          {/* ── Layer 2: the scene, cut open along the slash ── */}
-          {!reduced && (
-            <motion.div className="absolute inset-0 bg-ink" style={{ clipPath: clip }} aria-hidden>
-              {scene && (
-                <SamuraiScene lite={view.lite} portrait={view.portrait} freezeAt={view.freezeAt} onReady={onSceneReady} />
-              )}
-              {/* vignette keeps the frame cinematic and the edges quiet */}
-              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgb(10_10_9/0.85)_100%)]" />
+          {/* ── the light sweep ── */}
+          {!still && (
+            <motion.div
+              className="pointer-events-none absolute inset-y-0 left-0 w-0"
+              initial={{ x: "0vw", opacity: 0 }}
+              animate={go ? { x: "100vw", opacity: [0, 1, 1, 0] } : undefined}
+              transition={{ x: { delay: T.sweep, duration: T.sweepEnd - T.sweep, ease: CUBIC }, opacity: { delay: T.sweep, duration: T.sweepEnd - T.sweep, times: [0, 0.08, 0.86, 1] } }}
+              aria-hidden
+            >
+              <div className="absolute inset-y-0 -left-[90px] w-[90px] bg-[linear-gradient(90deg,transparent,rgb(200_241_53/0.13))]" />
+              <div className="absolute inset-y-0 -left-[1px] w-[2px] bg-[#f6ffd9] shadow-[0_0_22px_5px_rgb(200_241_53/0.6)]" />
             </motion.div>
           )}
 
-          {/* ── Layer 3: the light streak that makes the cut (corner to corner, same line as the split) ── */}
-          {!reduced && (
-            <div
-              className="pointer-events-none absolute left-0 top-0 h-0 w-[hypot(100vw,100dvh)] origin-left [rotate:atan2(100dvh,100vw)]"
-              aria-hidden
-            >
-              <motion.div
-                className="absolute -top-[7px] left-0 h-[14px] w-full origin-left rounded-full bg-acid blur-[10px]"
-                initial={{ scaleX: 0, opacity: 0 }}
-                animate={go ? { scaleX: 1, opacity: [0, 0.6, 0] } : undefined}
-                transition={{ scaleX: { delay: at(T.streak), duration: 0.2, ease: [0.5, 0, 0.2, 1] }, opacity: { delay: at(T.streak), duration: 0.75, times: [0, 0.3, 1] } }}
-              />
-              <motion.div
-                className="absolute -top-px left-0 h-[2px] w-full origin-left bg-[#f6ffd9] shadow-[0_0_12px_2px_rgb(200_241_53/0.7)]"
-                initial={{ scaleX: 0, opacity: 0 }}
-                animate={go ? { scaleX: 1, opacity: [0, 1, 1, 0] } : undefined}
-                transition={{ scaleX: { delay: at(T.streak), duration: 0.2, ease: [0.5, 0, 0.2, 1] }, opacity: { delay: at(T.streak), duration: 0.6, times: [0, 0.15, 0.5, 1] } }}
-              />
+          {/* ── drawing sheet furniture: sheet title, phase, title block, pen readout ── */}
+          <motion.div
+            className="pointer-events-none absolute inset-0 p-[var(--gutter)] pt-[max(1.25rem,env(safe-area-inset-top))]"
+            initial={{ opacity: 1 }}
+            animate={still ? { opacity: 0 } : play ? { opacity: 0 } : undefined}
+            transition={still ? { duration: 0 } : { delay: T.sweep + 0.25, duration: 0.45 }}
+            aria-hidden
+          >
+            <div className="intro-fade-in flex items-start justify-between gap-6 label-mono">
+              <span>
+                <span className="text-paper-dim">{site.initials}-001</span>
+                <span className="hidden sm:inline"> — The first build</span>
+              </span>
+              <ol className="flex gap-4">
+                {PHASES.map((p, i) => (
+                  <li key={p.label} className={`transition-colors duration-200 ${i === phase ? "text-acid" : i < phase ? "hidden text-mute-2 sm:block" : "hidden sm:block"}`}>
+                    <span className="mr-1.5 text-mute-2">0{i + 1}</span>
+                    {p.label}
+                  </li>
+                ))}
+              </ol>
             </div>
-          )}
-          {/* impact flash */}
-          {!reduced && (
-            <motion.div
-              className="pointer-events-none absolute inset-0 bg-paper"
-              initial={{ opacity: 0 }}
-              animate={go ? { opacity: [0, 0.07, 0] } : undefined}
-              transition={{ delay: at(T.impact), duration: 0.35 }}
-              aria-hidden
-            />
-          )}
+            <div className="intro-fade-in absolute bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-[var(--gutter)] hidden border border-line font-mono text-[0.625rem] uppercase tracking-[0.12em] text-mute sm:grid sm:grid-cols-[auto_auto]">
+              <span className="border-b border-r border-line px-2.5 py-1.5">Dwg FI-001</span>
+              <span className="border-b border-line px-2.5 py-1.5">Rev 2026</span>
+              <span className="border-r border-line px-2.5 py-1.5">Drawn F. Imran</span>
+              <span className="px-2.5 py-1.5">Scale 1:1</span>
+            </div>
+          </motion.div>
+          <div ref={penRef} className="pointer-events-none absolute left-0 top-0 whitespace-pre pl-3.5 pt-3 font-mono text-[0.625rem] tracking-[0.08em] text-paper-dim opacity-0" aria-hidden />
 
           <button
             type="button"
