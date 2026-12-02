@@ -20,7 +20,8 @@ src/
   app/                 layout, page, metadata routes (OG image, icon, sitemap, robots, manifest)
   content/site.ts      all the site copy lives here, so edit content in this file only
   components/
-    three/             FIScene (WebGL, lazy-loaded) + SVG fallback + HeroVisual wrapper
+    three/             FIScene (WebGL, lazy-loaded) + SVG fallback + HeroVisual wrapper + shared monogram geometry
+    intro/             "The First Build" intro: shared timeline, WebGL scene, SVG fallback
     sections/          Hero, About, Arsenal, Projects, Experience, Journey, Exploring, Contact
     viz/               per-project technical visualisations
     ui/                Reveal, SplitWords, Magnetic, TiltCard, Button, Motif, …
@@ -43,7 +44,10 @@ npm run typecheck
   and its render loop pauses when the hero is off-screen.
 - Phones / coarse pointers get a lighter scene (fewer particles, one fewer orbit, no MSAA, lower DPR).
 - No WebGL → a static SVG blueprint of the monogram is shown instead.
-- `prefers-reduced-motion` → intro skipped, scene rendered still, reveals become simple fades, marquee stops.
+- The intro ("The First Build": draft → build → break → learn → ship) plays once per browser session, is skippable
+  (button or Esc) and ends on the hero monogram's exact position so it dissolves straight into the page. Its 3D chunk
+  is fetched only when it will play; with no WebGL, or if the chunk is slow, the same build plays in SVG.
+- `prefers-reduced-motion` → the intro shows its finished frame briefly, scene rendered still, reveals become simple fades, marquee stops.
 - Environment reflections come from local Drei `Lightformer`s, so no HDR files are downloaded.
 
 ## Deploy (Vercel)
