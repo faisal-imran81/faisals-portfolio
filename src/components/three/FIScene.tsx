@@ -18,6 +18,8 @@ type SceneProps = {
   paused: boolean;
   /** called once the first frame has rendered */
   onReady?: () => void;
+  /** start at rest, without the swing-in (the intro has just placed the mark here) */
+  entered?: boolean;
 };
 
 /* ───────────────────────── Geometry builders ───────────────────────── */
@@ -229,7 +231,7 @@ function Dial() {
 }
 
 /** Pointer-follow + cinematic entrance applied to the whole rig. */
-function Rig({ children, still, lite }: { children: React.ReactNode; still: boolean; lite: boolean }) {
+function Rig({ children, still, lite, entered }: { children: React.ReactNode; still: boolean; lite: boolean; entered: boolean }) {
   const ref = useRef<THREE.Group>(null);
   const start = useRef<number | null>(null);
   const { size } = useThree();
@@ -238,9 +240,12 @@ function Rig({ children, still, lite }: { children: React.ReactNode; still: bool
   useFrame((state, dt) => {
     const g = ref.current;
     if (!g) return;
-    if (start.current === null) start.current = state.clock.elapsedTime;
+    if (start.current === null) {
+      start.current = state.clock.elapsedTime;
+      if (entered) g.rotation.set(0.12, -0.35, 0); // the resting pose the intro handed over
+    }
     const t = state.clock.elapsedTime - start.current;
-    const enter = still ? 1 : Math.min(1, t / 2.2);
+    const enter = still || entered ? 1 : Math.min(1, t / 2.2);
     const ease = 1 - Math.pow(1 - enter, 4);
 
     const px = lite ? Math.sin(t * 0.25) * 0.35 : state.pointer.x;
@@ -269,7 +274,7 @@ function FirstFrame({ onReady }: { onReady?: () => void }) {
 
 /* ───────────────────────── Canvas ───────────────────────── */
 
-export default function FIScene({ lite, still, paused, onReady }: SceneProps) {
+export default function FIScene({ lite, still, paused, onReady, entered = false }: SceneProps) {
   const dpr: [number, number] = lite ? [1, 1.5] : [1, 1.75];
 
   useEffect(() => () => {
@@ -303,7 +308,7 @@ export default function FIScene({ lite, still, paused, onReady }: SceneProps) {
         <Lightformer form="ring" intensity={1.2} position={[0, 0, 8]} scale={4} />
       </Environment>
 
-      <Rig still={still} lite={lite}>
+      <Rig still={still} lite={lite} entered={entered}>
         <Monogram still={still} />
         <Orbit radius={3.05} tilt={[1.25, 0.15, 0]} speed={0.22} still={still} nodeColor={LIME} />
         <Orbit radius={3.75} tilt={[1.05, -0.55, 0.4]} speed={-0.14} still={still} nodeColor={PAPER} />

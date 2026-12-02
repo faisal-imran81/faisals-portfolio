@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { useMediaQuery, usePrefersReducedMotion, useWebGLSupport } from "@/lib/hooks";
+import { useIntro } from "@/lib/intro";
 import { MonogramFallback } from "./MonogramFallback";
 
 // Heavy: three + r3f + drei. Split into its own chunk and never rendered on the server.
@@ -17,10 +18,17 @@ export function HeroVisual({ start }: { start: boolean }) {
   const [visible, setVisible] = useState(true);
   const [ready, setReady] = useState(false);
   const [mount, setMount] = useState(false);
+  const { seamless, markHeroReady } = useIntro();
 
   // Defer the WebGL chunk until the intro is done and the browser is idle.
+  // When the intro hands its mark over in place, mount right away (under the overlay).
   useEffect(() => {
     if (!start || webgl !== true) return;
+    if (seamless) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mount as soon as the intro asks
+      setMount(true);
+      return;
+    }
     const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
     if (w.requestIdleCallback) {
       const id = w.requestIdleCallback(() => setMount(true), { timeout: 900 });
@@ -28,7 +36,7 @@ export function HeroVisual({ start }: { start: boolean }) {
     }
     const t = window.setTimeout(() => setMount(true), 200);
     return () => window.clearTimeout(t);
-  }, [start, webgl]);
+  }, [start, webgl, seamless]);
 
   // Stop the render loop when the hero is off-screen.
   useEffect(() => {
@@ -64,7 +72,16 @@ export function HeroVisual({ start }: { start: boolean }) {
           animate={{ opacity: ready ? 1 : 0 }}
           transition={{ duration: 1.2, ease: [0.16, 1, 0.3, 1] }}
         >
-          <FIScene lite={lite} still={still} paused={!visible} onReady={() => setReady(true)} />
+          <FIScene
+            lite={lite}
+            still={still}
+            paused={!visible}
+            entered={seamless}
+            onReady={() => {
+              setReady(true);
+              markHeroReady();
+            }}
+          />
         </motion.div>
       )}
     </div>

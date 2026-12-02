@@ -39,12 +39,10 @@ export const PHASES = [
 export const PULSE_X = [-2.4, 2.4] as const;
 
 /**
- * Glyph height (px) while the mark is being built. Bound by width too, so on a
- * phone the whole blueprint dial (≈2.9× the glyph) still frames the screen.
+ * Glyph height (px) while the mark is being built. The blueprint dial is ≈2.9×
+ * the glyph, so this keeps the whole dial inside a short laptop window and a phone.
  */
-export const buildGlyphPx = (w: number, h: number) => Math.min(0.36 * h, 0.36 * w);
-/** The construction dial's radius relative to the glyph height (50 vs 34 drawing units). */
-export const DIAL_TO_GLYPH = 50 / 34;
+export const buildGlyphPx = (w: number, h: number) => Math.min(0.3 * h, 0.34 * w);
 
 export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 export const span = (t: number, a: number, b: number) => clamp01((t - a) / (b - a));

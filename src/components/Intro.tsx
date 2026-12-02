@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { site } from "@/content/site";
 import { useIntro } from "@/lib/intro";
-import { DIAL_TO_GLYPH, PHASES, T } from "@/components/intro/timeline";
+import { PHASES, T } from "@/components/intro/timeline";
 import { BlueprintMark } from "@/components/intro/BlueprintMark";
 import type { IntroTarget } from "@/components/intro/FirstBuildScene";
 
@@ -14,7 +14,8 @@ const FirstBuildScene = dynamic(() => import("@/components/intro/FirstBuildScene
 
 const KEY = "fi-intro-seen";
 const ROLE = ["Software Engineer", "CS Major @ FAST", "DevOps Enthusiast"];
-const NAME = site.name.toUpperCase().split(" ");
+const [FIRST, ...REST] = site.name.split(" ");
+const LAST = REST.join(" ");
 const EXPO = [0.16, 1, 0.3, 1] as const;
 const CUBIC = [0.65, 0, 0.35, 1] as const;
 const QUART = [0.76, 0, 0.24, 1] as const;
@@ -22,6 +23,10 @@ const QUART = [0.76, 0, 0.24, 1] as const;
 const SCENE_TIMEOUT = 2500;
 /** Reduced motion: the finished drawing, held just long enough to read. */
 const STILL_HOLD = 1.6;
+/** The longest the overlay waits for the hero's own 3D before dissolving anyway. */
+const HERO_WAIT = 1.5;
+/** Room kept clear at the bottom for the tagline + Skip row. */
+const FOOTER = 76;
 
 type Mode = "pending" | "cinema" | "fallback" | "reduced";
 type Layout = {
@@ -29,53 +34,59 @@ type Layout = {
   h: number;
   split: boolean;
   target: NonNullable<IntroTarget>;
-  /** Stacked (phone) layout: where the name block starts and its type size, both in px. */
-  stack: { top: number; name: number } | null;
+  /** The mark lands on the hero's real monogram (not a stand-in spot). */
+  anchored: boolean;
+  /** Where the name block starts and its type size, in px. */
+  text: { top: number; name: number };
 };
 
 /**
- * Where the intro's mark comes to rest: exactly on the homepage hero's monogram
- * when it is on screen and clear of the name, otherwise a sensible spot.
+ * Where everything comes to rest: the mark exactly on the hero monogram's box,
+ * and the name on the line where the hero's own copy begins, so the dissolve
+ * swaps one composition for its twin.
  */
 function measure(): Layout {
   const w = window.innerWidth;
   const h = window.innerHeight;
   const split = w >= 1024 || (w > h && h < 600);
+
   const el = document.querySelector<HTMLElement>("[data-intro-anchor]");
   let target: IntroTarget = null;
   if (el && el.offsetWidth > 0) {
     const r = el.getBoundingClientRect();
-    // the flat mark is drawn at 78% of the anchor; its glyph spans 34 of 120 units
-    const t = { cx: r.left + r.width / 2, cy: r.top + r.height / 2, h: (el.offsetWidth * 0.78 * 34) / 120 };
-    const clear = split ? t.cx > w * 0.55 : t.cy + t.h * 1.1 < h * 0.58;
+    const size = el.offsetWidth; // untransformed (the hero scales it in from 0.96)
+    // the flat SVG mark is drawn at 78% of the box; its glyph spans 34 of 120 units
+    const t = { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size, h: (size * 0.78 * 34) / 120 };
+    const clear = split ? t.cx > w * 0.55 : t.cy + size * 0.25 < h * 0.62;
     if (clear && t.cy > 0 && t.cy < h) target = t;
   }
-  target ??= split ? { cx: w * 0.75, cy: h / 2, h: Math.min(0.3 * h, 0.2 * w) } : { cx: w / 2, cy: h * 0.3, h: Math.min(0.2 * h, 0.4 * w) };
-  return { w, h, split, target, stack: split ? null : stackUnder(target, w, h) };
-}
+  const anchored = !!target;
+  if (!target) {
+    const size = split ? Math.min(0.62 * h, 0.4 * w) : Math.min(0.45 * h, 0.85 * w);
+    target = split ? { cx: w * 0.74, cy: h / 2, size, h: size * 0.221 } : { cx: w / 2, cy: h * 0.32, size, h: size * 0.221 };
+  }
 
-/**
- * On a phone the name sits right under the mark, as the hero's copy sits under
- * its visual: just below the dial, sized so it never reaches the Skip button.
- */
-function stackUnder(t: NonNullable<IntroTarget>, w: number, h: number) {
-  const name = Math.min(0.125 * w, 56);
-  const block = name * 0.86 * 2 + 88; // two name lines + rule, role and tagline
-  const floor = h - 76; // above the Skip button and the home indicator
-  const underDial = t.cy + t.h * DIAL_TO_GLYPH + 18;
-  const top = Math.max(Math.min(underDial, floor - block), t.cy + t.h * 0.62);
-  return { top, name };
+  // one line of name + rule + role line
+  const name = split ? Math.min(0.062 * w, 0.12 * h, 104) : Math.min(0.12 * w, 54);
+  const block = name + (split ? 64 : 48);
+  const heroCopy = document.getElementById("hero-title")?.getBoundingClientRect().top;
+  const floor = h - FOOTER - 12;
+  let top = heroCopy ?? (h - block) / 2;
+  top = Math.min(top, floor - block);
+  if (!split) top = Math.max(top, target.cy + target.size * 0.27); // never over the mark
+  return { w, h, split, target, anchored, text: { top: Math.max(top, 24), name } };
 }
 
 /**
  * THE FIRST BUILD: a plotter pen drafts the FI mark on a blueprint, it is built
- * into graphite, broken into an exploded assembly, rebuilt by a pulse, and a light
- * sweep reveals the name as the mark settles into its place on the homepage.
- * Once per session · skippable · reduced motion gets the finished drawing ·
+ * into graphite, broken into an exploded assembly, rebuilt by a pulse, and the
+ * mark settles exactly onto the hero's own 3D monogram, which takes over in place.
+ * The tagline underneath is the progress: build → break → learn → ship.
+ * Once per session · skippable · reduced motion gets the finished frame ·
  * no WebGL (or a slow 3D chunk) gets the same build in SVG.
  */
 export function Intro() {
-  const { finish } = useIntro();
+  const { finish, setSeamless, heroReady } = useIntro();
   const [mode, setMode] = useState<Mode>("pending");
   const [open, setOpen] = useState(true);
   const [go, setGo] = useState(false);
@@ -91,6 +102,12 @@ export function Intro() {
   const ready = useRef(false);
   const seenRef = useRef<boolean | null>(null);
   const finished = useRef(false);
+  const seamlessRef = useRef(false);
+  const heroReadyRef = useRef(false);
+
+  useEffect(() => {
+    heroReadyRef.current = heroReady;
+  }, [heroReady]);
 
   const later = (fn: () => void, s: number) => timers.current.push(window.setTimeout(fn, Math.max(0, s * 1000)));
 
@@ -114,10 +131,23 @@ export function Intro() {
       setGo(true);
       PHASES.forEach((p, i) => later(() => setPhase(i), p.at));
       if (hold) return;
-      later(() => setLeaving(true), T.exit - 0.45);
-      // the hero starts fading in under the overlay, so the dissolve lands on a live page
-      later(handOff, T.exit - 0.4);
-      later(() => setOpen(false), T.exit);
+      const dissolve = () => {
+        setLeaving(true);
+        later(() => setOpen(false), 0.45);
+      };
+      if (seamlessRef.current) {
+        // the hero's scene mounts under the overlay, already at rest, while the mark travels to it…
+        later(handOff, T.travel);
+        // …and the overlay only lets go once that scene is drawing (or after a short grace period)
+        later(() => {
+          const deadline = performance.now() + HERO_WAIT * 1000;
+          const check = () => (heroReadyRef.current || performance.now() > deadline ? dissolve() : later(check, 0.06));
+          check();
+        }, T.exit - 0.45);
+      } else {
+        later(handOff, T.exit - 0.4);
+        later(dissolve, T.exit - 0.45);
+      }
     },
     [handOff],
   );
@@ -162,6 +192,10 @@ export function Intro() {
     targetRef.current = l.target;
     setLayout(l);
 
+    const unseam = () => {
+      seamlessRef.current = false;
+      setSeamless(false);
+    };
     if (reduce) {
       setMode("reduced");
       setGo(true);
@@ -174,9 +208,12 @@ export function Intro() {
       setMode("cinema");
       setLite(window.matchMedia("(max-width: 767px), (pointer: coarse)").matches);
       setFreezeAt(freeze);
+      seamlessRef.current = l.anchored && freeze === undefined;
+      setSeamless(seamlessRef.current);
       later(() => {
         if (ready.current) return;
         ready.current = true;
+        unseam();
         setMode("fallback");
         run(false);
       }, SCENE_TIMEOUT / 1000);
@@ -223,8 +260,9 @@ export function Intro() {
   const still = mode === "reduced";
   const play = go && !still;
   const split = layout?.split ?? false;
-  const stack = layout?.stack ?? null;
-  const fromSweep = (extra: number) => T.sweep + extra;
+  // the tagline is the progress: Draft and Build both light "build", then one word per beat
+  const word = still ? site.tagline.length - 1 : phase < 0 ? -1 : Math.max(0, phase - 1);
+  const instant = { duration: 0 };
 
   return (
     <AnimatePresence custom={quick}>
@@ -275,8 +313,9 @@ export function Intro() {
           {(mode === "fallback" || mode === "reduced") && layout && (
             <BlueprintMark go={go} still={still} target={layout.target} viewport={{ w: layout.w, h: layout.h }} />
           )}
+          <div ref={penRef} className="pointer-events-none absolute left-0 top-0 whitespace-pre pl-3.5 pt-3 font-mono text-[0.625rem] tracking-[0.08em] text-paper-dim opacity-0" aria-hidden />
 
-          {/* ── the name, revealed by the light sweep ── */}
+          {/* ── the name, revealed by the light sweep, on the line where the hero's copy begins ── */}
           <motion.div
             className="pointer-events-none absolute inset-0"
             initial={{ clipPath: "inset(0 100% 0 0)" }}
@@ -284,43 +323,38 @@ export function Intro() {
               still
                 ? { clipPath: "inset(0 0% 0 0)", opacity: [0, 1] } // reduced motion: no wipe, a plain fade
                 : go
-                  ? { clipPath: "inset(0 0% 0 0)", opacity: leaving ? 0 : 1, y: leaving ? -14 : 0 }
+                  ? { clipPath: "inset(0 0% 0 0)", opacity: leaving ? 0 : 1, y: leaving ? -12 : 0 }
                   : undefined
             }
             transition={{
-              clipPath: still ? { duration: 0 } : { delay: T.sweep, duration: T.sweepEnd - T.sweep, ease: CUBIC },
+              clipPath: still ? instant : { delay: T.sweep, duration: T.sweepEnd - T.sweep, ease: CUBIC },
               opacity: leaving ? { duration: 0.4, ease: EXPO } : { duration: 0.35 },
               y: { duration: 0.5, ease: EXPO },
             }}
             aria-hidden
           >
-            <div className={`absolute inset-x-0 flex flex-col ${split ? "inset-y-0 justify-center" : ""}`} style={stack ? { top: stack.top } : undefined}>
-              <div className="container-x grid grid-cols-12 gap-x-8">
-                <div className={split ? "col-span-6" : "col-span-12"}>
-                  <div className={`mb-5 items-center gap-3 label-mono ${stack ? "hidden" : "flex"}`}>
-                    <span className="size-1.5 rounded-full bg-acid" />
-                    <span>{site.initials} / Portfolio / 2026</span>
-                  </div>
+            {layout && (
+              <div className="container-x absolute inset-x-0" style={{ top: layout.text.top }}>
+                <div className={split ? "max-w-[50%]" : ""}>
                   <motion.p
-                    className={`font-semibold leading-[0.86] tracking-[-0.045em] ${split ? "text-[clamp(3rem,min(8vw,15vh),8.5rem)]" : ""}`}
-                    style={stack ? { fontSize: stack.name } : undefined}
-                    initial={{ color: still ? "#efece4" : "#d9f77a" }}
+                    className="whitespace-nowrap font-semibold leading-[0.95] tracking-[-0.045em]"
+                    style={{ fontSize: layout.text.name }}
+                    initial={{ color: "#d9f77a" }}
                     animate={go ? { color: "#efece4" } : undefined}
-                    transition={still ? { duration: 0 } : { delay: fromSweep(0.18), duration: 0.7, ease: EXPO }}
+                    transition={still ? instant : { delay: T.sweep + 0.18, duration: 0.7, ease: EXPO }}
                   >
-                    {NAME.map((word) => (
-                      <span key={word} className="block">
-                        {word}
-                      </span>
-                    ))}
+                    {FIRST}{" "}
+                    <span className="font-serif font-normal italic tracking-[-0.02em]">{LAST}</span>
                   </motion.p>
                   <motion.div
-                    className={`${stack ? "mt-4" : "mt-6"} h-px w-full max-w-[36rem] origin-left bg-line-strong`}
-                    initial={{ scaleX: still ? 1 : 0 }}
+                    className={`${split ? "mt-6" : "mt-4"} h-px w-full max-w-[34rem] origin-left bg-line-strong`}
+                    initial={{ scaleX: 0 }}
                     animate={go ? { scaleX: 1 } : undefined}
-                    transition={still ? { duration: 0 } : { delay: fromSweep(0.1), duration: 0.8, ease: EXPO }}
+                    transition={still ? instant : { delay: T.sweep + 0.1, duration: 0.8, ease: EXPO }}
                   />
-                  <p className={`${stack ? "mt-3" : "mt-5"} flex flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap font-mono text-[clamp(0.55rem,2.45vw,0.6875rem)] uppercase tracking-[0.04em] text-paper-dim sm:gap-x-2.5 sm:text-xs sm:tracking-[0.14em]`}>
+                  <p
+                    className={`${split ? "mt-5" : "mt-3"} flex flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap font-mono text-[clamp(0.55rem,2.45vw,0.6875rem)] uppercase tracking-[0.04em] text-paper-dim sm:gap-x-2.5 sm:text-xs sm:tracking-[0.14em]`}
+                  >
                     {ROLE.map((r, i) => (
                       <span key={r} className="flex items-center gap-1.5 sm:gap-2.5">
                         {i > 0 && <span className="text-acid">|</span>}
@@ -328,26 +362,9 @@ export function Intro() {
                       </span>
                     ))}
                   </p>
-                  <p className={`${stack ? "mt-3" : "mt-4"} flex flex-wrap items-baseline gap-x-2 overflow-hidden text-sm font-medium tracking-[0.08em] sm:text-base`}>
-                    {site.tagline.map((word, i) => (
-                      <motion.span
-                        key={word}
-                        className="flex items-baseline gap-2"
-                        initial={{ y: still ? 0 : "110%" }}
-                        animate={go ? { y: 0 } : undefined}
-                        transition={still ? { duration: 0 } : { delay: fromSweep(0.22 + i * 0.09), duration: 0.6, ease: EXPO }}
-                      >
-                        {i > 0 && <span className="text-mute-2">→</span>}
-                        <span className={i === site.tagline.length - 1 ? "text-acid" : "text-paper"}>
-                          {word.toUpperCase()}
-                          {i === site.tagline.length - 1 && "."}
-                        </span>
-                      </motion.span>
-                    ))}
-                  </p>
                 </div>
               </div>
-            </div>
+            )}
           </motion.div>
 
           {/* ── the light sweep ── */}
@@ -364,47 +381,36 @@ export function Intro() {
             </motion.div>
           )}
 
-          {/* ── drawing sheet furniture: sheet title, phase, title block, pen readout ── */}
-          <motion.div
-            className="pointer-events-none absolute inset-0 p-[var(--gutter)] pt-[max(1.25rem,env(safe-area-inset-top))]"
-            initial={{ opacity: 1 }}
-            animate={still ? { opacity: 0 } : play ? { opacity: 0 } : undefined}
-            transition={still ? { duration: 0 } : { delay: T.sweep + 0.25, duration: 0.45 }}
-            aria-hidden
-          >
-            <div className="intro-fade-in flex items-start justify-between gap-6 label-mono">
-              <span>
-                <span className="text-paper-dim">{site.initials}-001</span>
-                <span className="hidden sm:inline"> — The first build</span>
+          {/* ── the motto is the progress bar: each word lights as the mark lives it ── */}
+          <div className="absolute inset-x-0 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 flex items-center justify-between gap-4 px-[var(--gutter)]">
+            <motion.p
+              className="intro-fade-in flex items-baseline gap-x-1.5 whitespace-nowrap text-[0.75rem] font-medium tracking-[0.08em] sm:gap-x-2 sm:text-sm"
+              animate={{ opacity: leaving ? 0 : 1 }}
+              transition={{ duration: 0.4, ease: EXPO }}
+              aria-label={site.tagline.join(", ")}
+            >
+              {site.tagline.map((w, i) => (
+                <span key={w} className="flex items-baseline gap-1.5 sm:gap-2" aria-hidden>
+                  {i > 0 && <span className={`transition-colors duration-300 ${i <= word ? "text-mute" : "text-mute-2/60"}`}>→</span>}
+                  <span className={`transition-colors duration-300 ${i === word ? "text-acid" : i < word ? "text-paper" : "text-mute-2"}`}>
+                    {w.toUpperCase()}
+                    {i === site.tagline.length - 1 && "."}
+                  </span>
+                </span>
+              ))}
+            </motion.p>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Skip intro"
+              className="group flex shrink-0 items-center gap-2 rounded-full border border-line-strong bg-ink/60 px-4 py-2.5 font-mono text-[0.6875rem] uppercase tracking-[0.14em] text-paper-dim backdrop-blur transition-colors hover:border-acid hover:text-paper"
+            >
+              Skip<span className="hidden sm:inline"> intro</span>
+              <span className="text-acid transition-transform group-hover:translate-x-0.5" aria-hidden>
+                →
               </span>
-              <ol className="flex gap-4">
-                {PHASES.map((p, i) => (
-                  <li key={p.label} className={`transition-colors duration-200 ${i === phase ? "text-acid" : i < phase ? "hidden text-mute-2 sm:block" : "hidden sm:block"}`}>
-                    <span className="mr-1.5 text-mute-2">0{i + 1}</span>
-                    {p.label}
-                  </li>
-                ))}
-              </ol>
-            </div>
-            <div className="intro-fade-in absolute bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-[var(--gutter)] hidden border border-line font-mono text-[0.625rem] uppercase tracking-[0.12em] text-mute sm:grid sm:grid-cols-[auto_auto]">
-              <span className="border-b border-r border-line px-2.5 py-1.5">Dwg FI-001</span>
-              <span className="border-b border-line px-2.5 py-1.5">Rev 2026</span>
-              <span className="border-r border-line px-2.5 py-1.5">Drawn F. Imran</span>
-              <span className="px-2.5 py-1.5">Scale 1:1</span>
-            </div>
-          </motion.div>
-          <div ref={penRef} className="pointer-events-none absolute left-0 top-0 whitespace-pre pl-3.5 pt-3 font-mono text-[0.625rem] tracking-[0.08em] text-paper-dim opacity-0" aria-hidden />
-
-          <button
-            type="button"
-            onClick={close}
-            className="group absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-[var(--gutter)] z-10 flex items-center gap-2 rounded-full border border-line-strong bg-ink/60 px-4 py-2.5 font-mono text-[0.6875rem] uppercase tracking-[0.14em] text-paper-dim backdrop-blur transition-colors hover:border-acid hover:text-paper"
-          >
-            Skip intro
-            <span className="text-acid transition-transform group-hover:translate-x-0.5" aria-hidden>
-              →
-            </span>
-          </button>
+            </button>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
