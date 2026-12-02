@@ -4,6 +4,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
+import { buildMonogram } from "./monogram";
 
 const LIME = new THREE.Color("#c8f135");
 const PAPER = new THREE.Color("#efece4");
@@ -20,44 +21,6 @@ type SceneProps = {
 };
 
 /* ───────────────────────── Geometry builders ───────────────────────── */
-
-function buildMonogram() {
-  // F — constructed from a single outline so bevels read as one machined part
-  const f = new THREE.Shape();
-  f.moveTo(0, 0);
-  f.lineTo(0.62, 0);
-  f.lineTo(0.62, 1.45);
-  f.lineTo(1.75, 1.45);
-  f.lineTo(1.75, 2.05);
-  f.lineTo(0.62, 2.05);
-  f.lineTo(0.62, 2.8);
-  f.lineTo(2.25, 2.8);
-  f.lineTo(2.25, 3.4);
-  f.lineTo(0, 3.4);
-  f.closePath();
-
-  // I — a shorter stem; its "dot" becomes a live node rendered separately
-  const i = new THREE.Shape();
-  i.moveTo(2.75, 0);
-  i.lineTo(3.37, 0);
-  i.lineTo(3.37, 2.5);
-  i.lineTo(2.75, 2.5);
-  i.closePath();
-
-  const depth = 0.55;
-  const geo = new THREE.ExtrudeGeometry([f, i], {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: 0.045,
-    bevelSize: 0.035,
-    bevelSegments: 4,
-    curveSegments: 1,
-  });
-  geo.translate(-1.685, -1.7, -depth / 2);
-  geo.computeVertexNormals();
-  const edges = new THREE.EdgesGeometry(geo, 25);
-  return { geo, edges, dot: new THREE.Vector3(3.06 - 1.685, 3.06 - 1.7, 0) };
-}
 
 function seeded(seed: number) {
   let s = seed;
