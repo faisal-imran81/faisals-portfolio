@@ -11,13 +11,15 @@ export function MonogramFallback({ className = "" }: { className?: string }) {
       {Array.from({ length: 60 }).map((_, k) => {
         const a = (k / 60) * Math.PI * 2;
         const l = k % 5 === 0 ? 3 : 1.2;
+        // rounded so server (Node) and browser trig agree to the digit — otherwise hydration mismatches
+        const r = (n: number) => Math.round(n * 1000) / 1000;
         return (
           <line
             key={k}
-            x1={Math.cos(a) * 50}
-            y1={Math.sin(a) * 50}
-            x2={Math.cos(a) * (50 - l)}
-            y2={Math.sin(a) * (50 - l)}
+            x1={r(Math.cos(a) * 50)}
+            y1={r(Math.sin(a) * 50)}
+            x2={r(Math.cos(a) * (50 - l))}
+            y2={r(Math.sin(a) * (50 - l))}
             stroke="rgb(239 236 228 / 0.18)"
             strokeWidth="0.25"
           />
