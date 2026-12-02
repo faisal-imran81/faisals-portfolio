@@ -42,6 +42,7 @@ export function HeroVisual({ start }: { start: boolean }) {
   return (
     <div
       ref={wrap}
+      data-intro-anchor
       className="relative aspect-square w-full select-none"
     >
       {/* blueprint frame */}
