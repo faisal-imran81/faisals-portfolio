@@ -15,7 +15,7 @@ import { Environment, Lightformer } from "@react-three/drei";
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import * as THREE from "three";
 import { BEVEL, DEPTH, DOT, F_OUTLINE, GLYPH_H, I_OUTLINE, OFFSET, buildFragments, buildMonogram } from "@/components/three/monogram";
-import { PULSE_X, T, ease, explodeOffset, rebuildWindow, span } from "./timeline";
+import { PULSE_X, T, buildGlyphPx, ease, explodeOffset, rebuildWindow, span } from "./timeline";
 
 /** Where the homepage's monogram sits, in viewport pixels (h = glyph height). */
 export type IntroTarget = { cx: number; cy: number; h: number } | null;
@@ -225,7 +225,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
 
     /* framing: centre stage while building, then the homepage monogram's exact spot */
     const ppw = H / VIEW_H; // pixels per world unit on the z = 0 plane
-    const sBuild = Math.min(0.36 * H, 0.5 * W) / (GLYPH_H * ppw);
+    const sBuild = buildGlyphPx(W, H) / (GLYPH_H * ppw);
     const tg = targetRef.current;
     let end = { x: 0, y: 0, s: sBuild * 0.7 };
     if (tg) {

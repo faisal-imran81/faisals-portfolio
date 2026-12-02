@@ -9,7 +9,7 @@
 
 import { motion, type Transition } from "motion/react";
 import { DOT, FRAGMENTS, F_OUTLINE, I_OUTLINE, OFFSET } from "@/components/three/monogram";
-import { PULSE_X, T, explodeOffset, rebuildWindow } from "./timeline";
+import { PULSE_X, T, buildGlyphPx, explodeOffset, rebuildWindow } from "./timeline";
 import type { IntroTarget } from "./FirstBuildScene";
 
 const LIME = "#c8f135";
@@ -26,7 +26,7 @@ function at(times: number[], ease: Transition["ease"] = "linear"): Transition {
 
 export function BlueprintMark({ go, still, target, viewport }: { go: boolean; still: boolean; target: IntroTarget; viewport: { w: number; h: number } }) {
   // final box: exactly where (and how big) the homepage draws its flat mark
-  const buildPx = Math.min(0.36 * viewport.h, 0.5 * viewport.w);
+  const buildPx = buildGlyphPx(viewport.w, viewport.h);
   const glyph = target?.h ?? buildPx * 0.7;
   const box = (glyph * 120) / 34;
   const cx = target?.cx ?? viewport.w / 2;
