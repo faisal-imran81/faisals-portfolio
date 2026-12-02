@@ -56,6 +56,7 @@ export function PipelineViz({ accent }: { accent: string }) {
         <motion.circle
           r="3.5"
           fill={accent}
+          initial={{ cx: col(0) + 160, cy: row(0) + 36, opacity: 0 }}
           animate={{
             cx: [col(0) + 160, col(1), col(1) + 160, col(2), col(2) + 80, col(2) + 80, col(4) + 160, col(3) + 160],
             cy: [row(0) + 36, row(0) + 36, row(0) + 36, row(0) + 36, row(2) + 72, row(5), row(5) + 36, row(5) + 36],
