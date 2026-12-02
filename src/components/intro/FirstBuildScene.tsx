@@ -18,7 +18,11 @@ import { BEVEL, DEPTH, DOT, F_OUTLINE, GLYPH_H, I_OUTLINE, OFFSET, buildFragment
 import { PULSE_X, T, buildGlyphPx, ease, explodeOffset, rebuildWindow, span } from "./timeline";
 
 /** Where the homepage's monogram sits, in viewport pixels (h = glyph height). */
-export type IntroTarget = { cx: number; cy: number; h: number } | null;
+/**
+ * The hero monogram's box in viewport pixels: its centre, its size (the hero
+ * canvas is square) and `h`, the glyph height of the flat SVG mark drawn in it.
+ */
+export type IntroTarget = { cx: number; cy: number; size: number; h: number } | null;
 
 type Props = {
   lite: boolean;
@@ -30,13 +34,18 @@ type Props = {
 };
 
 const LIME = new THREE.Color("#c8f135");
-const GRAPHITE = new THREE.Color("#3b3b36");
-/** As the mark settles it eases into shade, to meet the homepage's near-black flat mark. */
-const GRAPHITE_SHADE = new THREE.Color("#232320");
 const PAPER = new THREE.Color("#efece4");
-const CAM_Z = 14;
-const FOV = 30;
-const VIEW_H = 2 * CAM_Z * Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+/**
+ * The hero's camera (FIScene): the intro shoots with the very same lens, and
+ * steers a virtual square frame with setViewOffset — centred on the screen while
+ * building, then onto the hero canvas — so the hand-off is pixel-exact.
+ */
+const HERO_Z = 10.5;
+const HERO_FOV = 38;
+const HERO_VIEW = 2 * HERO_Z * Math.tan(THREE.MathUtils.degToRad(HERO_FOV / 2));
+/** The hero rig's resting pose and its smaller scale on narrow canvases. */
+const HERO_POSE = { x: 0.12, y: -0.35 } as const;
+const heroScale = (canvas: number) => (canvas < 520 ? 0.95 : 1);
 const FRONT = DEPTH / 2 + BEVEL.thickness;
 const lerp = THREE.MathUtils.lerp;
 const TMP = new THREE.Vector3();
@@ -133,6 +142,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     const fragMats = frags.map(() => solidMat.clone());
     solidMat.clippingPlanes = [clip];
     const edgeMat = new THREE.LineBasicMaterial({ color: LIME, transparent: true, opacity: 0, depthWrite: false });
+    const ghostMat = new THREE.LineBasicMaterial({ color: PAPER, transparent: true, opacity: 0, depthWrite: false });
     const fragEdgeMats = frags.map(() => edgeMat.clone());
 
     // pen-plotted outline
@@ -176,7 +186,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     const rebuilt = Math.max(dotWindow[1], ...windows.map((w) => w[1]));
 
     return {
-      geo, edges, dot, frags, clip, solidMat, fragMats, edgeMat, fragEdgeMats, plan, inkMat, inkLines,
+      geo, edges, dot, frags, clip, solidMat, fragMats, edgeMat, ghostMat, fragEdgeMats, plan, inkMat, inkLines,
       conMat, tickMat, dial, orbitA, orbitB, ticks, stubs, guideMat, guides, sheetEdgeMat, sheetEdge, glow,
       offsets, dotOffset, windows, dotWindow, rebuilt,
     };
@@ -187,7 +197,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
       const k = kit;
       [k.geo, k.edges, ...k.frags.flatMap((f) => [f.geo, f.edges])].forEach((g) => g.dispose());
       [...k.inkLines, k.dial, k.orbitA, k.orbitB, k.ticks, k.stubs, k.guides, k.sheetEdge].forEach((o) => o.geometry.dispose());
-      [k.solidMat, ...k.fragMats, k.edgeMat, ...k.fragEdgeMats, k.inkMat, k.conMat, k.tickMat, k.guideMat, k.sheetEdgeMat].forEach((m) => m.dispose());
+      [k.solidMat, ...k.fragMats, k.edgeMat, k.ghostMat, ...k.fragEdgeMats, k.inkMat, k.conMat, k.tickMat, k.guideMat, k.sheetEdgeMat].forEach((m) => m.dispose());
       k.glow.dispose();
     },
     [kit],
@@ -219,27 +229,27 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     const g = root.current;
     if (!g || !body.current || !solid.current) return;
     const travel = ease.inOutQuart(span(t, T.travel, T.travelEnd));
-    kit.solidMat.color.lerpColors(GRAPHITE, GRAPHITE_SHADE, travel);
-    kit.solidMat.envMapIntensity = lerp(1.25, 0.75, travel);
     const { width: W, height: H } = size;
 
-    /* framing: centre stage while building, then the homepage monogram's exact spot */
-    const ppw = H / VIEW_H; // pixels per world unit on the z = 0 plane
-    const sBuild = buildGlyphPx(W, H) / (GLYPH_H * ppw);
+    /* framing: a virtual square frame of the hero's lens — centre stage while
+       building, then exactly over the hero canvas, where its own scene takes over */
     const tg = targetRef.current;
-    let end = { x: 0, y: 0, s: sBuild * 0.7 };
-    if (tg) {
-      // solve for the scale at which the front face (nearer the camera) projects to tg.h
-      const s = (CAM_Z * tg.h) / (GLYPH_H * ppw * CAM_Z + FRONT * tg.h);
-      const persp = (CAM_Z - FRONT * s) / CAM_Z;
-      end = { x: ((tg.cx - W / 2) / ppw) * persp, y: (-(tg.cy - H / 2) / ppw) * persp, s };
-    }
-    const sc = lerp(sBuild, end.s, travel);
-    g.position.set(lerp(0, end.x, travel), lerp(0, end.y, travel), 0);
+    const buildFrame = buildGlyphPx(W, H) / (GLYPH_H / HERO_VIEW);
+    const end = tg ?? { cx: W / 2, cy: H / 2, size: buildFrame * 0.7 };
+    const frame = lerp(buildFrame, end.size, travel);
+    const fx = lerp(W / 2, end.cx, travel);
+    const fy = lerp(H / 2, end.cy, travel);
+    const cam = camera as THREE.PerspectiveCamera;
+    cam.aspect = 1;
+    cam.setViewOffset(frame, frame, frame / 2 - fx, frame / 2 - fy, W, H);
+    cam.updateProjectionMatrix();
+
+    const sc = lerp(1, tg ? heroScale(tg.size) : 1, travel);
+    g.position.set(0, 0, 0);
     g.scale.setScalar(sc);
     const turn = ease.inOutCubic(span(t, T.extrude, T.extrudeEnd + 0.1));
     const drift = ease.inOutCubic(span(t, T.extrudeEnd, T.travel)) * 0.18;
-    g.rotation.set(0.22 * turn * (1 - travel), (-0.62 * turn - drift) * (1 - travel), 0);
+    g.rotation.set(lerp(0.22 * turn, HERO_POSE.x, travel), lerp(-0.62 * turn - drift, HERO_POSE.y, travel), 0);
 
     /* 01 draft: the pen plots the outline while the dial is drawn around it */
     const d = ease.inOutCubic(span(t, T.draw, T.drawEnd)) * kit.plan.total;
@@ -276,8 +286,9 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     kit.stubs.geometry.setDrawRange(0, Math.floor(span(t, 0.2, 0.7) * 4) * 2);
     // dim the construction while the part is the subject, restore it for the hand-off
     const focus = span(t, T.extrude, T.extrude + 0.3) * (1 - span(t, T.travel, T.travelEnd));
-    kit.conMat.opacity = 0.13 - focus * 0.06;
-    kit.tickMat.opacity = 0.2 - focus * 0.08;
+    kit.conMat.opacity = (0.13 - focus * 0.06) * (1 - travel);
+    kit.tickMat.opacity = (0.2 - focus * 0.08) * (1 - travel);
+    kit.ghostMat.opacity = 0.1 * travel; // the hero's exploded-drawing ghost
 
     const penOn = span(t, 0, 0.08) * (1 - span(t, T.drawEnd, T.drawEnd + 0.15));
     if (pen.current) {
@@ -293,7 +304,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     body.current.scale.z = Math.max(0.002, ease.inOutCubic(span(t, T.extrude, T.extrudeEnd)));
     const edgeIn = span(t, T.extrude - 0.08, T.extrude + 0.22);
     const settle = span(t, T.solidEnd, T.solidEnd + 0.4);
-    kit.edgeMat.opacity = edgeIn * (0.95 - 0.5 * settle);
+    kit.edgeMat.opacity = edgeIn * (0.95 - 0.6 * settle); // rests at the hero's 0.35
 
     const machining = ease.inOutCubic(span(t, T.solid, T.solidEnd));
     const half = 2.4 * sc;
@@ -360,13 +371,13 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
     // a final, quiet flash along the reassembled edges
     const sealed = Math.sin(Math.PI * span(t, kit.rebuilt - 0.02, kit.rebuilt + 0.3));
     kit.solidMat.emissiveIntensity = sealed * 0.12;
-    if (t >= kit.rebuilt) kit.edgeMat.opacity = Math.max(kit.edgeMat.opacity, 0.45 + sealed * 0.5);
+    if (t >= kit.rebuilt) kit.edgeMat.opacity = Math.max(kit.edgeMat.opacity, 0.35 + sealed * 0.5);
 
     /* 05 ship: the DOM light sweep crosses the frame; this light rides with it */
     if (sweepLight.current) {
       const k = span(t, T.sweep, T.sweepEnd);
-      const halfW = (VIEW_H * W) / H / 2;
-      sweepLight.current.position.set(lerp(-halfW - 1, halfW + 1, ease.inOutCubic(k)), g.position.y + 0.6, 3);
+      const px = lerp(-60, W + 60, ease.inOutCubic(k)); // rides with the DOM sweep
+      sweepLight.current.position.set(((px - fx) * HERO_VIEW) / frame, 0.6, 3);
       sweepLight.current.intensity = 26 * Math.sin(Math.PI * k);
     }
 
@@ -391,6 +402,7 @@ function Build({ lite, clockRef, targetRef, penRef }: { lite: boolean; clockRef:
         <primitive object={kit.orbitB} />
         <primitive object={kit.stubs} />
         <primitive object={kit.guides} />
+        <lineSegments geometry={kit.edges} material={kit.ghostMat} position={[0.22, -0.18, -1.1]} />
 
         <group ref={body}>
           <group ref={solid} visible={false}>
@@ -491,7 +503,7 @@ export default function FirstBuildScene({ lite, targetRef, penRef, freezeAt, onR
   return (
     <Canvas
       dpr={lite ? [1, 1.5] : [1, 2]}
-      camera={{ position: [0, 0, CAM_Z], fov: FOV, near: 0.1, far: 60 }}
+      camera={{ position: [0, 0, HERO_Z], fov: HERO_FOV, near: 0.1, far: 60 }}
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       onCreated={({ gl }) => {
         gl.toneMapping = THREE.ACESFilmicToneMapping;
